@@ -1,134 +1,153 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between four screens: title, play, paused and game over.
-//
-// ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-import { stageShot } from './shots.js';
+// The frame loop and the glue: build a state, wire the input to it, ask the renderer to draw.
+import { PLAYER, WIN_NIGHTS } from './config.js';
+import { createInput } from './input.js';
+import { createAudio } from './audio.js';
+import { updatePlayer } from './player.js';
+import { updateWolves } from './creatures.js';
+import { updateClock } from './director.js';
+import { craft, feedFire, updateStructures, shelterRest, recipeById } from './crafting.js';
+import { cameraFor, drawWorld } from './render.js';
+import { drawBarPanel, drawDayDial, drawPack, drawHints, drawCrafting, drawMessages, drawTitle, drawEnd } from './hud.js';
+import { applyShot, makeState } from './shots.js';
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const input = createInput(canvas);
+const audio = createAudio();
 
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const seed = Number(params.get('seed') || 20261201) || 20261201;
 
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
+let state = makeState(seed);
+state.sound = (name) => audio.play(name);
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+function resize() {
+  const ratio = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.floor(window.innerWidth * ratio);
+  canvas.height = Math.floor(window.innerHeight * ratio);
+  canvas.style.width = `${window.innerWidth}px`;
+  canvas.style.height = `${window.innerHeight}px`;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+state.endRun = (outcome) => {
+  if (state.mode === 'play') {
+    state.mode = 'end';
+    state.outcome = outcome;
+    state.sound(outcome === 'win' ? 'craft' : 'hurt');
   }
+};
+
+function startRun() {
+  audio.resume();
+  state = makeState(seed);
+  state.sound = (name) => audio.play(name);
+  state.mode = 'play';
+  state.endRun = (outcome) => {
+    if (state.mode !== 'play') return;
+    state.mode = 'end';
+    state.outcome = outcome;
+  };
+  state.say('You wake on the shore. Three nights to outlast.');
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
-}
-
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    announce(`Playing. ${LIVES} lives.`);
-  }
-
-  function endGame() {
-    screen = SCREEN_OVER;
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest(best);
-    }
-    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
-      return;
-    }
-    const events = world.step(STEP, input.direction(), false);
-    if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
+function fixedStep(dt) {
+  // ---- keys that open panels and spend wood
+  if (input.wasPressed('c')) state.showCraft = !state.showCraft;
+  if (input.wasPressed('f')) feedFire(state);
+  if (state.showCraft) {
+    for (let i = 0; i < 5; i += 1) {
+      if (!input.wasPressed(String(i + 1))) continue;
+      const recipe = recipeById(['torch', 'axe', 'spear', 'campfire', 'shelter'][i]);
+      if (recipe) {
+        if (recipe.tool && state.player.tools[recipe.id]) {
+          state.say('You already carry that.');
+        } else if (craft(state, recipe.id)) {
+          state.stats.crafted += 1;
+          state.stats.wood += 0;
+        }
       }
-    } else {
-      accumulator = 0;
     }
-    renderer.draw(world.state, screen, best);
   }
 
-  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
+  updateClock(state, dt);
+  updateStructures(state, dt);
+  updateWolves(state, dt);
+  shelterRest(state);
+  updatePlayer(state, dt, input);
 
-  announce('Block Dodger. Press Space or click to start.');
+  for (const p of state.particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 220 * dt;
+    p.life -= dt;
+  }
+  state.particles = state.particles.filter((p) => p.life > 0);
+  for (const f of state.floats) f.life -= dt;
+  state.floats = state.floats.filter((f) => f.life > 0);
+  for (const m of state.messages) m.life -= dt;
+  state.messages = state.messages.filter((m) => m.life > 0);
+  state.shake = Math.max(0, state.shake - dt * 24);
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const view = { width: window.innerWidth, height: window.innerHeight, x: 0, y: 0 };
+
+  if (state.mode === 'play') fixedStep(dt);
+
+  const camera = cameraFor(state, view.width, view.height);
+  view.x = camera.x;
+  view.y = camera.y;
+
+  ctx.clearRect(0, 0, view.width, view.height);
+  drawWorld(ctx, state, view);
+
+  if (state.mode === 'title') {
+    drawTitle(ctx, state, view);
+  } else if (state.mode === 'end') {
+    drawEnd(ctx, state, view);
+  } else {
+    drawBarPanel(ctx, state);
+    drawDayDial(ctx, state, view);
+    drawPack(ctx, state, view);
+    drawHints(ctx, state, view);
+    drawCrafting(ctx, state, view);
+    drawMessages(ctx, state, view);
+  }
+
+  if (input.wasPressed('enter')) {
+    if (state.mode !== 'play') startRun();
+  }
+  input.endFrame();
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+// A screenshot frame: build the named scene, run the normal drawing once, and stop; the page
+// stays still so a headless browser captures exactly the frame the game drew.
+if (shot) {
+  state = applyShot(state, shot);
+  state.mode = 'play';
+  const view = { width: window.innerWidth, height: window.innerHeight, x: 0, y: 0 };
+  const camera = cameraFor(state, view.width, view.height);
+  view.x = camera.x;
+  view.y = camera.y;
+  for (const s of state.messages) s.life = 3;
+  ctx.clearRect(0, 0, view.width, view.height);
+  drawWorld(ctx, state, view);
+  drawBarPanel(ctx, state);
+  drawDayDial(ctx, state, view);
+  drawPack(ctx, state, view);
+  drawHints(ctx, state, view);
+  drawCrafting(ctx, state, view);
+  drawMessages(ctx, state, view);
+} else {
+  requestAnimationFrame(frame);
+}
+
+window.__emberfall = { state, PLAYER, WIN_NIGHTS };

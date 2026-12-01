@@ -1,61 +1,65 @@
-// Every tuning number and colour in one place. The playfield is a fixed 1280x720 logical area;
-// the renderer scales it to the window, so no rule below depends on the screen size.
+// Balance and look of Emberfall. Every number the game tunes lives here.
+export const WORLD = { width: 2200, height: 2200, islandRadius: 940 };
 
-export const FIELD = { width: 1280, height: 720, groundY: 664 };
-
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
-export const STEP = 1 / 60;
+export const DAY = {
+  length: 210,          // seconds for a whole day, dawn to dawn
+  nightStart: 0.58,     // fraction of the day when dusk begins
+  dawnStart: 0.90,      // fraction when the sun returns
+};
 
 export const PLAYER = {
-  width: 72,
-  height: 24,
-  speed: 560,
-  invulnerable: 1.5,
+  radius: 13,
+  speed: 172,
+  hp: 100,
+  hunger: 100,
+  warmth: 100,
+  hungerDrain: 100 / 150,   // per second
+  warmthDrain: 100 / 95,    // per second, night and away from fire
+  reach: 58,                // gathering reach in pixels
+  attackReach: 62,
+  attackCooldown: 0.45,
+  torchFuel: 80,
 };
 
-export const LIVES = 3;
-
-export const BLOCK = {
-  minWidth: 40,
-  maxWidth: 110,
-  height: 36,
-  speed: 240,
-  speedPerLevel: 30,
-  speedJitter: 90,
-  interval: 0.55,
-  intervalScale: 0.88,
-  minInterval: 0.14,
-  dodgePoints: 1,
+export const WOLF = {
+  radius: 14,
+  speed: 128,
+  hp: 30,
+  damage: 12,
+  attackEvery: 0.9,
+  fearRadius: 170,       // campfire light a wolf will not enter
+  spawnEvery: 9,
+  maxAlive: 5,
 };
 
-export const COIN = {
-  size: 24,
-  speed: 190,
-  speedPerLevel: 14,
-  interval: 1.4,
-  intervalJitter: 0.8,
-  points: 10,
+export const CAMPFIRE = { fuel: 150, light: 250, feedFuel: 60 };
+
+/** Nights to outlast before the island lets you go. */
+export const WIN_NIGHTS = 3;
+
+
+export const ITEMS = {
+  wood:    { name: 'Wood',    color: '#b07a48', glyph: 'wood' },
+  stone:   { name: 'Stone',   color: '#9aa4ad', glyph: 'stone' },
+  fiber:   { name: 'Fiber',   color: '#c9c37a', glyph: 'fiber' },
+  berries: { name: 'Berries', color: '#d2495b', glyph: 'berry' },
+  meat:    { name: 'Meat',    color: '#e0788a', glyph: 'meat' },
+  torch:   { name: 'Torch',   color: '#ffb347', glyph: 'torch' },
 };
 
-/** Seconds of play per level, and the last level: speeds and spawn rates stop growing there. */
-export const LEVEL = { seconds: 12, max: 12 };
-
-/** How many falling things can exist at once; the pool is allocated once, at boot. */
-export const POOL_SIZE = 64;
+// id, label, cost, what it leaves in the player's hands
+export const RECIPES = [
+  { id: 'torch',   label: 'Torch',    cost: { wood: 1, fiber: 1 },              tool: false },
+  { id: 'axe',     label: 'Stone axe', cost: { wood: 2, stone: 2 },             tool: true },
+  { id: 'spear',   label: 'Spear',    cost: { wood: 3, stone: 1, fiber: 1 },    tool: true },
+  { id: 'campfire', label: 'Campfire', cost: { wood: 4, stone: 3 },             build: 'campfire' },
+  { id: 'shelter', label: 'Shelter',  cost: { wood: 10, fiber: 6 },             build: 'shelter' },
+];
 
 export const PALETTE = {
-  backdrop: '#11141b',
-  sky: '#1b1f2a',
-  ground: '#2a3040',
-  player: '#4fc3f7',
-  block: '#e5534b',
-  coin: '#f2c94c',
-  panel: '#252b38',
-  text: '#eef1f5',
-  muted: '#8b93a3',
+  grass: ['#2f4a35', '#35523a', '#3b5b40'],
+  sand: '#6d5f45',
+  water: ['#162c38', '#1a3442', '#204050'],
+  night: '#080d16',
+  ember: '#ffb347',
 };
-
-export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-
-/** Where the best score is kept between visits (this browser only). */
-export const BEST_KEY = 'block-dodger.best';

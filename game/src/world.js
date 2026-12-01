@@ -1,124 +1,120 @@
-// The game's rules and state, with no drawing and no browser in it: the player's paddle, the
-// pool of falling blocks and coins, spawning, collisions, score, lives and level. step() advances
-// one fixed step and returns what happened as bit flags, so the caller can react without the
-// world knowing about screens or sound. Nothing here allocates after createWorld returns.
-import { BLOCK, COIN, FIELD, LEVEL, LIVES, PLAYER, POOL_SIZE } from './config.js';
+// The island: coast, ground cover and the things worth gathering. Nothing here moves; the
+// player, the wolves and the fire do.
+import { WORLD } from './config.js';
+import { makeRng, range } from './rng.js';
 
-export const KIND_BLOCK = 0;
-export const KIND_COIN = 1;
+const TREE = { r: 26, hp: 3 };
+const ROCK = { r: 22, hp: 4 };
+const BUSH = { r: 17, hp: 1 };
+const FIBER = { r: 12, hp: 1 };
 
-export const EVENT_HIT = 1;
-export const EVENT_COIN = 2;
-export const EVENT_OVER = 4;
-
-function overlaps(a, b) {
-  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+/** Coast radius at a given angle: a circle pushed in and out so the island has bays, not a rim. */
+export function coastRadius(world, angle) {
+  const s = world.seed;
+  return WORLD.islandRadius * (0.90 +
+    0.05 * Math.sin(angle * 3 + s * 0.7) +
+    0.03 * Math.sin(angle * 7 + s * 1.3) +
+    0.02 * Math.sin(angle * 13 + s * 2.1));
 }
 
-export function createWorld(random) {
-  const player = { x: 0, y: FIELD.groundY - PLAYER.height, width: PLAYER.width, height: PLAYER.height, invulnerable: 0 };
-  const items = [];
-  for (let index = 0; index < POOL_SIZE; index += 1) {
-    items.push({ active: false, kind: KIND_BLOCK, x: 0, y: 0, width: 0, height: 0, speed: 0 });
-  }
-  const state = { player, items, score: 0, lives: LIVES, level: 1, elapsed: 0, blockTimer: 0, coinTimer: 0 };
-
-  function reset() {
-    player.x = (FIELD.width - player.width) / 2;
-    player.invulnerable = 0;
-    for (const item of items) item.active = false;
-    state.score = 0;
-    state.lives = LIVES;
-    state.level = 1;
-    state.elapsed = 0;
-    state.blockTimer = BLOCK.interval;
-    state.coinTimer = COIN.interval;
-  }
-
-  function freeItem() {
-    for (let index = 0; index < items.length; index += 1) if (!items[index].active) return items[index];
-    return null;
-  }
-
-  function spawnBlock() {
-    const item = freeItem();
-    if (item === null) return;
-    item.active = true;
-    item.kind = KIND_BLOCK;
-    item.width = BLOCK.minWidth + random() * (BLOCK.maxWidth - BLOCK.minWidth);
-    item.height = BLOCK.height;
-    item.x = random() * (FIELD.width - item.width);
-    item.y = -item.height;
-    item.speed = BLOCK.speed + BLOCK.speedPerLevel * (state.level - 1) + random() * BLOCK.speedJitter;
-  }
-
-  function spawnCoin() {
-    const item = freeItem();
-    if (item === null) return;
-    item.active = true;
-    item.kind = KIND_COIN;
-    item.width = COIN.size;
-    item.height = COIN.size;
-    item.x = random() * (FIELD.width - item.width);
-    item.y = -item.height;
-    item.speed = COIN.speed + COIN.speedPerLevel * (state.level - 1);
-  }
-
-  function blockInterval() {
-    return Math.max(BLOCK.minInterval, BLOCK.interval * BLOCK.intervalScale ** (state.level - 1));
-  }
-
-  /**
-   * One fixed step. `direction` is -1, 0 or 1 (left, still, right). With `harmless` set (the title
-   * screen's backdrop) things fall but nothing touches the player and nothing scores.
-   */
-  function step(dt, direction, harmless) {
-    let events = 0;
-    state.elapsed += dt;
-    state.level = Math.min(LEVEL.max, 1 + Math.floor(state.elapsed / LEVEL.seconds));
-
-    player.x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * dt));
-    if (player.invulnerable > 0) player.invulnerable = Math.max(0, player.invulnerable - dt);
-
-    state.blockTimer -= dt;
-    if (state.blockTimer <= 0) {
-      spawnBlock();
-      state.blockTimer += blockInterval();
-    }
-    state.coinTimer -= dt;
-    if (state.coinTimer <= 0) {
-      spawnCoin();
-      state.coinTimer += COIN.interval + random() * COIN.intervalJitter;
-    }
-
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (!item.active) continue;
-      item.y += item.speed * dt;
-      if (item.y > FIELD.groundY) {
-        item.active = false;
-        if (item.kind === KIND_BLOCK && !harmless) state.score += BLOCK.dodgePoints;
-        continue;
-      }
-      if (harmless || !overlaps(item, player)) continue;
-      if (item.kind === KIND_COIN) {
-        item.active = false;
-        state.score += COIN.points;
-        events |= EVENT_COIN;
-      } else if (player.invulnerable === 0) {
-        item.active = false;
-        state.lives -= 1;
-        player.invulnerable = PLAYER.invulnerable;
-        events |= EVENT_HIT;
-        if (state.lives === 0) {
-          events |= EVENT_OVER;
-          break;
-        }
-      }
-    }
-    return events;
-  }
-
-  reset();
-  return { state, reset, step };
+export function isLand(world, x, y) {
+  const dx = x - world.cx;
+  const dy = y - world.cy;
+  const d = Math.hypot(dx, dy);
+  return d < coastRadius(world, Math.atan2(dy, dx)) - 26;
 }
+
+function scatter(rng, world, kind, count, rngRadius, shape) {
+  const out = [];
+  let guard = 0;
+  while (out.length < count && guard < count * 60) {
+    guard += 1;
+    const x = range(rng, 90, WORLD.width - 90);
+    const y = range(rng, 90, WORLD.height - 90);
+    if (!isLand(world, x, y)) continue;
+    if (Math.hypot(x - world.cx, y - world.cy) < 110) continue; // keep the landing clearing open
+    if (out.some((o) => Math.hypot(o.x - x, o.y - y) < 54)) continue;
+    out.push({ kind, x, y, r: rngRadius, hp: shape.hp, maxHp: shape.hp, dead: false, respawn: 0, tint: rng() });
+  }
+  return out;
+}
+
+export function createWorld(seed) {
+  const rng = makeRng(seed * 7919 + 13);
+  const world = {
+    seed,
+    width: WORLD.width,
+    height: WORLD.height,
+    cx: WORLD.width / 2,
+    cy: WORLD.height / 2,
+    objects: [],
+    decor: [],
+  };
+  world.water = [];
+  for (let i = 0; i < 260; i += 1) {
+    const angle = rng() * Math.PI * 2;
+    const radius = coastRadius(world, angle) + range(rng, -30, 240);
+    world.water.push({
+      x: world.cx + Math.cos(angle) * radius,
+      y: world.cy + Math.sin(angle) * radius,
+      r: range(rng, 30, 110),
+      phase: rng() * 6.28,
+    });
+  }
+  world.objects.push(
+    ...scatter(rng, world, 'tree', 190, range(rng, 22, 30), TREE),
+    ...scatter(rng, world, 'rock', 85, range(rng, 16, 24), ROCK),
+    ...scatter(rng, world, 'bush', 70, range(rng, 14, 19), BUSH),
+    ...scatter(rng, world, 'fiber', 120, range(rng, 9, 14), FIBER),
+  );
+  for (let i = 0; i < 520; i += 1) {
+    const x = range(rng, 60, WORLD.width - 60);
+    const y = range(rng, 60, WORLD.height - 60);
+    if (!isLand(world, x, y)) continue;
+    const roll = rng();
+    world.decor.push({
+      x, y,
+      kind: roll < 0.72 ? 'tuft' : roll < 0.9 ? 'flower' : 'pebble',
+      size: range(rng, 0.7, 1.5),
+      hue: rng(),
+      phase: rng() * 6.28,
+    });
+  }
+  return world;
+}
+
+/** The closest living thing worth gathering within reach, or null. */
+export function nearestObject(world, x, y, reach) {
+  let best = null;
+  let bestDist = reach;
+  for (const obj of world.objects) {
+    if (obj.dead) continue;
+    const d = Math.hypot(obj.x - x, obj.y - y) - obj.r;
+    if (d < bestDist) {
+      bestDist = d;
+      best = obj;
+    }
+  }
+  return best;
+}
+
+/** Strike a thing: returns true when the blow broke it, so the caller can hand out its loot. */
+export function damageObject(obj, amount) {
+  obj.hp -= amount;
+  if (obj.hp <= 0) {
+    obj.dead = true;
+    obj.hp = 0;
+    return true;
+  }
+  return false;
+}
+
+/** What a broken thing leaves behind. */
+export function lootOf(obj) {
+  if (obj.kind === 'tree') return [['wood', 3]];
+  if (obj.kind === 'rock') return [['stone', 2]];
+  if (obj.kind === 'bush') return [['berries', 3]];
+  return [['fiber', 2]];
+}
+
+export const RESPAWN = { tree: 90, rock: 110, bush: 55, fiber: 40 };
