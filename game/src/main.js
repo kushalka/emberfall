@@ -131,7 +131,7 @@ function frame(now) {
 // A screenshot frame: build the named scene, run the normal drawing once, and stop; the page
 // stays still so a headless browser captures exactly the frame the game drew.
 if (shot) {
-  state = applyShot(state, shot);
+  state = applyShot(state, shot, params.has('clock') ? { clock: Number(params.get('clock')) } : {});
   state.mode = 'play';
   const view = { width: window.innerWidth, height: window.innerHeight, x: 0, y: 0 };
   const camera = cameraFor(state, view.width, view.height);

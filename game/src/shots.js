@@ -20,14 +20,14 @@ function baseState(seed, clock, dayIndex) {
 }
 
 /** The four published frames. */
-export function applyShot(state, name) {
+export function applyShot(state, name, opts = {}) {
   const player = state.player;
   const world = state.world;
   const rng = makeRng(4242);
 
   if (name === 'cover') {
     // second dusk: the fire is up, the pack is full, and a wolf has found the light
-    state.time = DAY.length * 1 + DAY.length * 0.715;
+    state.time = DAY.length * 1 + DAY.length * (opts.clock ?? 0.6);
     const fire = { type: 'campfire', x: player.x + 120, y: player.y - 40, fuel: CAMPFIRE.fuel, flicker: 1.2 };
     const shelter = { type: 'shelter', x: player.x - 150, y: player.y - 60, fuel: 0, flicker: 0 };
     state.structures.push(fire, shelter);
